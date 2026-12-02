@@ -72,7 +72,7 @@ type
     procedure GetFile(const AFileId: string; const AOnSent: TProc<string>);
 
     procedure SendMediaGroup(const AChatId: string; const AMedia: TList<string>; const AType: TTelegramMediaType;
-      const AText: string = '');
+      const AText: string = ''; const AOnSent: TProc<string> = nil);
 
     procedure CopyMessage(const ATargetChat: string; const AMessage: TTelegramMessage); overload;
 
@@ -575,17 +575,28 @@ begin
 end;
 
 procedure TTelegramBot.SendMediaGroup(const AChatId: string; const AMedia: TList<string>;
-  const AType: TTelegramMediaType; const AText: string);
+  const AType: TTelegramMediaType; const AText: string; const AOnSent: TProc<string>);
 var
-  vParams: TStringList;
   vMediaGroup: TJSONArray;
   vMedia: TJSONObject;
   vMediaId: string;
+  vAttachName: string;
+  vChatId, vText, vMediaText, vTargetUrl: string;
+  vUploadNames, vUploadPaths: TArray<string>;
+  I, vUploadCount: Integer;
 begin
-  vParams := TStringList.Create;
+  if not Assigned(AMedia) or (AMedia.Count < 2) or (AMedia.Count > 10) then
+    Exit;
+  if not IsSendAllowed(AChatId) then
+    Exit;
+  vChatId := AChatId;
+  vText := AText;
+  SetLength(vUploadNames, 0);
+  SetLength(vUploadPaths, 0);
+  vUploadCount := 0;
   vMediaGroup := TJSONArray.Create;
   try
-    vParams.Append('chat_id=' + AChatId);
+    I := 0;
     for vMediaId in AMedia do
     begin
       vMedia := TJSONObject.Create;
@@ -593,18 +604,48 @@ begin
         tmtPhoto:
           vMedia.StoreString('type', 'photo');
       end;
-      vMedia.StoreString('media', vMediaId);
+      if FileExists(vMediaId) then
+      begin
+        vAttachName := 'album_photo_' + IntToStr(I);
+        vMedia.StoreString('media', 'attach://' + vAttachName);
+        Inc(vUploadCount);
+        SetLength(vUploadNames, vUploadCount);
+        SetLength(vUploadPaths, vUploadCount);
+        vUploadNames[vUploadCount - 1] := vAttachName;
+        vUploadPaths[vUploadCount - 1] := vMediaId;
+      end
+      else
+        vMedia.StoreString('media', vMediaId);
+      if (I = 0) and (vText <> '') then
+        vMedia.StoreString('caption', vText);
       vMediaGroup.Add(vMedia);
+      Inc(I);
     end;
-    if (Length(AText) > 0) then
-      TJSONObject(vMediaGroup.Items[0]).StoreString('caption', AText);
-    vParams.Append('media=' + vMediaGroup.ToJSON);
-
-    PostMethodAsync('sendMediaGroup', vParams, tqkSend, nil);
+    vMediaText := vMediaGroup.ToJSON;
   finally
     FreeAndNil(vMediaGroup);
-    FreeAndNil(vParams);
   end;
+
+  vTargetUrl := TNetEncoding.Url.Encode(FBotUrl + '/sendMediaGroup', [], [TURLEncoding.TEncodeOption.SpacesAsPlus]);
+  TTelegramSendQueue.EnqueueWithCallback<string>(
+    function: string
+    var
+      vMPD: TMultipartFormData;
+      J: Integer;
+    begin
+      Result := '';
+      vMPD := TMultipartFormData.Create;
+      try
+        vMPD.AddField('chat_id', vChatId);
+        vMPD.AddField('media', vMediaText);
+        for J := 0 to High(vUploadPaths) do
+          vMPD.AddFile(vUploadNames[J], vUploadPaths[J]);
+        Result := TTelegramSendQueue.HTTPClient(tqkSend).Post(vTargetUrl, vMPD).ContentAsString;
+      finally
+        FreeAndNil(vMPD);
+      end;
+    end,
+    AOnSent, tqkSend);
 end;
 
 function TTelegramBot.SendMessage(const AChatId, AText: string; const AReplyMarkup: TTelegramKeyboardMarkup;
@@ -868,13 +909,15 @@ var
   vParams: TStringList;
 begin
   Result := '';
+  vResult := nil;
   vParams := TStringList.Create;
   try
     vResult := TJSONObject.LoadFromText(PostMethod('getMe', vParams));
     if Assigned(vResult) then
     begin
       vBot := vResult.ExtractObject('result');
-      Result := vBot.ExtractString('username');
+      if Assigned(vBot) then
+        Result := vBot.ExtractString('username');
     end;
   finally
     FreeAndNil(vParams);
@@ -893,6 +936,9 @@ begin
   if not IsSendAllowed(AParams.Values['chat_id']) then
     Exit;
   vTargetUrl := FBotUrl + '/' + AMethodName;
+  if (AParams.Count = 0) and not Assigned(AReplyMarkup) then
+    Exit(FHTTPClient.Get(TNetEncoding.Url.Encode(vTargetUrl, [], [TURLEncoding.TEncodeOption.SpacesAsPlus]))
+      .ContentAsString);
   vMPD := TMultipartFormData.Create;
   try
     for I := 0 to AParams.Count - 1 do
