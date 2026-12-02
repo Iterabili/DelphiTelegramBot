@@ -4,7 +4,7 @@ interface
 
 uses
   System.Classes, System.SysUtils, System.Generics.Collections,
-  uTelegramTypes, Net.URLClient, Net.HttpClient, JSON, Types, uTelegramSendQueue;
+  uTelegramTypes, uRichMessage, Net.URLClient, Net.HttpClient, JSON, Types, uTelegramSendQueue;
 
 type
   TTelegramBot = class;
@@ -73,6 +73,8 @@ type
 
     procedure SendMediaGroup(const AChatId: string; const AMedia: TList<string>; const AType: TTelegramMediaType;
       const AText: string = ''; const AOnSent: TProc<string> = nil);
+    procedure SendRichMessage(const AChatId: string; const ARichMessage: TRichMessage;
+      const AReplyMarkup: TTelegramKeyboardMarkup = nil; const AOnSent: TProc<string> = nil);
 
     procedure CopyMessage(const ATargetChat: string; const AMessage: TTelegramMessage); overload;
 
@@ -640,6 +642,45 @@ begin
         vMPD.AddField('media', vMediaText);
         for J := 0 to High(vUploadPaths) do
           vMPD.AddFile(vUploadNames[J], vUploadPaths[J]);
+        Result := TTelegramSendQueue.HTTPClient(tqkSend).Post(vTargetUrl, vMPD).ContentAsString;
+      finally
+        FreeAndNil(vMPD);
+      end;
+    end,
+    AOnSent, tqkSend);
+end;
+
+procedure TTelegramBot.SendRichMessage(const AChatId: string; const ARichMessage: TRichMessage;
+  const AReplyMarkup: TTelegramKeyboardMarkup; const AOnSent: TProc<string>);
+var
+  vRichMessageText, vTargetUrl, vReplyMarkupText, vChatId: string;
+  vAttachments: TRichMessageAttachmentArray;
+begin
+  if not Assigned(ARichMessage) or not IsSendAllowed(AChatId) then
+    Exit;
+  vChatId := AChatId;
+  vRichMessageText := ARichMessage.ToJSON;
+  vAttachments := ARichMessage.Attachments;
+  vReplyMarkupText := '';
+  if Assigned(AReplyMarkup) then
+    vReplyMarkupText := AReplyMarkup.ToString;
+  vTargetUrl := TNetEncoding.Url.Encode(FBotUrl + '/sendRichMessage', [], [TURLEncoding.TEncodeOption.SpacesAsPlus]);
+
+  TTelegramSendQueue.EnqueueWithCallback<string>(
+    function: string
+    var
+      vMPD: TMultipartFormData;
+      J: Integer;
+    begin
+      Result := '';
+      vMPD := TMultipartFormData.Create;
+      try
+        vMPD.AddField('chat_id', vChatId);
+        vMPD.AddField('rich_message', vRichMessageText);
+        if vReplyMarkupText <> '' then
+          vMPD.AddField('reply_markup', vReplyMarkupText);
+        for J := 0 to High(vAttachments) do
+          vMPD.AddFile(vAttachments[J].Name, vAttachments[J].FileName);
         Result := TTelegramSendQueue.HTTPClient(tqkSend).Post(vTargetUrl, vMPD).ContentAsString;
       finally
         FreeAndNil(vMPD);
