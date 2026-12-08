@@ -127,11 +127,22 @@ type
     constructor Create(const AChat: TJSONObject);
   end;
 
+  TTelegramMessageEntity = record
+    Kind: string;
+    Offset: Integer;
+    Length: Integer;
+    Url: string;
+    Language: string;
+  end;
+
+  TTelegramMessageEntities = TArray<TTelegramMessageEntity>;
+
   TTelegramMessage = class
   private
     FMessageId: integer;
     FFrom: TTelegramUser;
     FText: String;
+    FEntities: TTelegramMessageEntities;
     FChat: string;
     FPhotoId: string;
     FDocumentId: string;
@@ -147,6 +158,7 @@ type
     property MessageId: integer read FMessageId write FMessageId;
     property From: TTelegramUser read FFrom;
     property Text: string read FText write FText;
+    property Entities: TTelegramMessageEntities read FEntities;
     property Chat: string read FChat write FChat;
     property Contact: TTelegramContact read FContact;
     property Photo: string read FPhotoId;
@@ -181,10 +193,164 @@ type
 
 function ActionId(const AAction: string; const AActions: array of string): Integer;
 
+function ParseTelegramMessageEntities(const AJSON, AText: string): TTelegramMessageEntities;
+function SerializeTelegramMessageEntities(const AEntities: TTelegramMessageEntities): string;
+function TelegramMessageEntitiesToJSON(const AEntities: TTelegramMessageEntities): TJSONArray;
+function ShiftTelegramMessageEntities(const AEntities: TTelegramMessageEntities;
+  const AOffset: Integer): TTelegramMessageEntities;
+
 implementation
 
 uses
-  SysUtils, uJSONHelper;
+  SysUtils, Character, RegularExpressions, uJSONHelper;
+
+function IsTextBoundary(const AText: string; const AOffset: Integer): Boolean;
+begin
+  Result := (AOffset = 0) or (AOffset = Length(AText)) or
+    not (AText[AOffset].IsHighSurrogate and AText[AOffset + 1].IsLowSurrogate);
+end;
+
+function IsTelegramDecoration(const AKind: string): Boolean;
+begin
+  Result := (AKind = 'bold') or (AKind = 'italic') or (AKind = 'underline') or
+    (AKind = 'strikethrough') or (AKind = 'spoiler');
+end;
+
+function CanCombineTelegramEntities(const AFirst, ASecond: TTelegramMessageEntity): Boolean;
+var
+  vFirstEnd, vSecondEnd: Integer;
+begin
+  vFirstEnd := AFirst.Offset + AFirst.Length;
+  vSecondEnd := ASecond.Offset + ASecond.Length;
+  if (vFirstEnd <= ASecond.Offset) or (vSecondEnd <= AFirst.Offset) then
+    Exit(True);
+  if (AFirst.Kind = ASecond.Kind) and (AFirst.Offset = ASecond.Offset) and (vFirstEnd = vSecondEnd) then
+    Exit(False);
+  if (AFirst.Kind = 'code') or (AFirst.Kind = 'pre') or (ASecond.Kind = 'code') or (ASecond.Kind = 'pre') then
+    Exit(False);
+  Result := (IsTelegramDecoration(AFirst.Kind) or IsTelegramDecoration(ASecond.Kind)) and
+    (((AFirst.Offset <= ASecond.Offset) and (vFirstEnd >= vSecondEnd)) or
+    ((ASecond.Offset <= AFirst.Offset) and (vSecondEnd >= vFirstEnd)));
+end;
+
+function ReadTelegramMessageEntities(const AItems: TJSONValue; const AText: string): TTelegramMessageEntities;
+var
+  vItem: TJSONObject;
+  vEntity: TTelegramMessageEntity;
+  vValue, vOffset, vLength: TJSONValue;
+  vCount, I: Integer;
+begin
+  Result := nil;
+  if not (AItems is TJSONArray) or (AText = '') then
+    Exit;
+
+  SetLength(Result, TJSONArray(AItems).Count);
+  vCount := 0;
+  for vValue in TJSONArray(AItems) do
+  begin
+    if not (vValue is TJSONObject) then
+      Continue;
+    vItem := TJSONObject(vValue);
+    vEntity.Kind := vItem.ExtractString('type');
+    if not IsTelegramDecoration(vEntity.Kind) and (vEntity.Kind <> 'code') and
+      (vEntity.Kind <> 'pre') and (vEntity.Kind <> 'text_link') then
+      Continue;
+    vOffset := vItem.GetValue('offset');
+    vLength := vItem.GetValue('length');
+    if not (vOffset is TJSONNumber) or not (vLength is TJSONNumber) then
+      Continue;
+    if not TryStrToInt(vOffset.Value, vEntity.Offset) or not TryStrToInt(vLength.Value, vEntity.Length) then
+      Continue;
+    if (vEntity.Offset < 0) or (vEntity.Offset >= Length(AText)) or (vEntity.Length <= 0) or
+      (vEntity.Length > Length(AText) - vEntity.Offset) then
+      Continue;
+    if not IsTextBoundary(AText, vEntity.Offset) or
+      not IsTextBoundary(AText, vEntity.Offset + vEntity.Length) then
+      Continue;
+
+    vEntity.Url := '';
+    vEntity.Language := '';
+    if vEntity.Kind = 'text_link' then
+    begin
+      vEntity.Url := vItem.ExtractString('url');
+      if not TRegEx.IsMatch(vEntity.Url, '\Ahttps?://[^/\s?#]+[^\s]*\z', [roIgnoreCase]) then
+        Continue;
+    end
+    else if vEntity.Kind = 'pre' then
+      vEntity.Language := vItem.ExtractString('language');
+
+    I := 0;
+    while (I < vCount) and CanCombineTelegramEntities(Result[I], vEntity) do
+      Inc(I);
+    if I <> vCount then
+      Continue;
+    Result[vCount] := vEntity;
+    Inc(vCount);
+  end;
+  SetLength(Result, vCount);
+end;
+
+function ParseTelegramMessageEntities(const AJSON, AText: string): TTelegramMessageEntities;
+var
+  vJSON: TJSONValue;
+begin
+  Result := nil;
+  if (AJSON = '') or (AText = '') then
+    Exit;
+
+  vJSON := TJSONObject.ParseJSONValue(AJSON);
+  try
+    if vJSON is TJSONArray then
+      Result := ReadTelegramMessageEntities(TJSONArray(vJSON), AText);
+  finally
+    vJSON.Free;
+  end;
+end;
+
+function TelegramMessageEntitiesToJSON(const AEntities: TTelegramMessageEntities): TJSONArray;
+var
+  vItem: TJSONObject;
+  vEntity: TTelegramMessageEntity;
+begin
+  Result := TJSONArray.Create;
+  for vEntity in AEntities do
+  begin
+    vItem := TJSONObject.Create;
+    Result.AddElement(vItem);
+    vItem.AddPair('type', vEntity.Kind);
+    vItem.StoreInteger('offset', vEntity.Offset);
+    vItem.StoreInteger('length', vEntity.Length);
+    if vEntity.Url <> '' then
+      vItem.AddPair('url', vEntity.Url);
+    if vEntity.Language <> '' then
+      vItem.AddPair('language', vEntity.Language);
+  end;
+end;
+
+function SerializeTelegramMessageEntities(const AEntities: TTelegramMessageEntities): string;
+var
+  vJSON: TJSONArray;
+begin
+  if Length(AEntities) = 0 then
+    Exit('');
+
+  vJSON := TelegramMessageEntitiesToJSON(AEntities);
+  try
+    Result := vJSON.ToJSON;
+  finally
+    vJSON.Free;
+  end;
+end;
+
+function ShiftTelegramMessageEntities(const AEntities: TTelegramMessageEntities;
+  const AOffset: Integer): TTelegramMessageEntities;
+var
+  I: Integer;
+begin
+  Result := Copy(AEntities);
+  for I := 0 to High(Result) do
+    Inc(Result[I].Offset, AOffset);
+end;
 
 function ActionId(const AAction: string; const AActions: array of string): Integer;
 var
@@ -210,6 +376,7 @@ begin
   FMessageId := AMessage.ExtractInteger('message_id');
   FTime := AMessage.ExtractInt64('date');
   FText := AMessage.ExtractString('text');
+  FEntities := ReadTelegramMessageEntities(AMessage.GetValue('entities'), FText);
   FContact := nil;
   FReplyTo := nil;
   FFrom := nil;
@@ -232,6 +399,7 @@ begin
   begin
     FPhotoId := TJSONObject(vPhoto.Items[0]).ExtractString('file_id');
     FText := AMessage.ExtractString('caption');
+    FEntities := ReadTelegramMessageEntities(AMessage.GetValue('caption_entities'), FText);
   end;
 
   vDocument := AMessage.ExtractObject('document');

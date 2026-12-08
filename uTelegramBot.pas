@@ -59,14 +59,16 @@ type
     function GetChat(const AChat: string): TTelegramChat;
     function SendPhoto(const AChatId, APhotoId: string; const AText: string = '';
       const AReplyMarkup: TTelegramKeyboardMarkup = nil; const ASpoiler: Boolean = False;
-      const AOnSent: TProc<string> = nil; const AKind: TTelegramQueueKind = tqkSend): string; overload;
+      const AOnSent: TProc<string> = nil; const AKind: TTelegramQueueKind = tqkSend;
+      const AEntities: TTelegramMessageEntities = nil): string; overload;
     // Отправить фото напрямую из потока (без временного файла на диске). Забирает владение AStream.
     function SendPhoto(const AChatId: string; const AStream: TStream; const AFileName: string;
       const AText: string = ''; const AReplyMarkup: TTelegramKeyboardMarkup = nil;
       const ASpoiler: Boolean = False; const AOnSent: TProc<string> = nil;
-      const AKind: TTelegramQueueKind = tqkSend): string; overload;
+      const AKind: TTelegramQueueKind = tqkSend;
+      const AEntities: TTelegramMessageEntities = nil): string; overload;
     procedure SendDocument(const AChatId, ADocumentId: string; const AText: string = '';
-      const AReplyMarkup: TTelegramKeyboardMarkup = nil);
+      const AReplyMarkup: TTelegramKeyboardMarkup = nil; const AEntities: TTelegramMessageEntities = nil);
     procedure SendFile(const AChatId, AFilename: string; const AText: string = '';
       const AOnSent: TProc<string> = nil);
     procedure GetFile(const AFileId: string; const AOnSent: TProc<string>);
@@ -79,11 +81,14 @@ type
     procedure CopyMessage(const ATargetChat: string; const AMessage: TTelegramMessage); overload;
 
     function SendMessage(const AChatId, AText: string; const AReplyMarkup: TTelegramKeyboardMarkup = nil;
-      const AOnSent: TProc<string> = nil; const AKind: TTelegramQueueKind = tqkSend): string;
+      const AOnSent: TProc<string> = nil; const AKind: TTelegramQueueKind = tqkSend;
+      const AEntities: TTelegramMessageEntities = nil): string;
     function EditMessageText(const AMessage: TTelegramMessage; const AText: string;
-      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil; const AOnSent: TProc<string> = nil): string;
+      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil; const AOnSent: TProc<string> = nil;
+      const AEntities: TTelegramMessageEntities = nil): string;
     function EditMessageCaption(const AMessage: TTelegramMessage; const ACaption: string;
-      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil): string;
+      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil;
+      const AEntities: TTelegramMessageEntities = nil): string;
     function ForwardMessage(const AMessage: TTelegramMessage; const ATelegramId: string): string;
     function CopyMessage(const ATargetChat, AFromChat: string; const AMessageId: Integer;
       const AOnSent: TProc<string> = nil; const AKind: TTelegramQueueKind = tqkSend): string; overload;
@@ -95,9 +100,11 @@ type
       const AReplyMarkup: TTelegramInlineKeyboardMarkup; const AOnSent: TProc<TTelegramMessage>);
 
     procedure EditMessageMedia(const AMessage: TTelegramMessage; const AMedia: string; const ACaption: string = '';
-      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil; const AOnSent: TProc<string> = nil); overload;
+      const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil; const AOnSent: TProc<string> = nil;
+      const AEntities: TTelegramMessageEntities = nil); overload;
     procedure EditMessageMedia(const AMessage: TTelegramMessage; const AStream: TStream; const AFileName: string;
-      const ACaption: string = ''; const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil); overload;
+      const ACaption: string = ''; const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil;
+      const AEntities: TTelegramMessageEntities = nil); overload;
     procedure EditMessageReplyMarkup(const AMessage: TTelegramMessage;
       const AReplyMarkup: TTelegramInlineKeyboardMarkup);
 
@@ -305,8 +312,16 @@ begin
   inherited Destroy;
 end;
 
+procedure AddEntitiesParam(const AParams: TStrings; const AName: string;
+  const AEntities: TTelegramMessageEntities);
+begin
+  if Length(AEntities) > 0 then
+    AParams.Add(AName + '=' + SerializeTelegramMessageEntities(AEntities));
+end;
+
 function TTelegramBot.EditMessageText(const AMessage: TTelegramMessage; const AText: string;
-  const AReplyMarkup: TTelegramInlineKeyboardMarkup; const AOnSent: TProc<string>): string;
+  const AReplyMarkup: TTelegramInlineKeyboardMarkup; const AOnSent: TProc<string>;
+  const AEntities: TTelegramMessageEntities): string;
 var
   vParams: TStringList;
 begin
@@ -318,6 +333,7 @@ begin
     vParams.Append('chat_id=' + AMessage.Chat);
     vParams.Append('message_id=' + IntToStr(AMessage.MessageId));
     vParams.Append('text=' + AText);
+    AddEntitiesParam(vParams, 'entities', AEntities);
     AMessage.Text := AText;
 
     PostMethodAsync('editMessageText', vParams, tqkControl, AReplyMarkup, AOnSent);
@@ -377,7 +393,7 @@ begin
 end;
 
 function TTelegramBot.EditMessageCaption(const AMessage: TTelegramMessage; const ACaption: string;
-  const AReplyMarkup: TTelegramInlineKeyboardMarkup): string;
+  const AReplyMarkup: TTelegramInlineKeyboardMarkup; const AEntities: TTelegramMessageEntities): string;
 var
   vParams: TStringList;
 begin
@@ -388,6 +404,7 @@ begin
     vParams.Append('chat_id=' + AMessage.Chat);
     vParams.Append('message_id=' + IntToStr(AMessage.MessageId));
     vParams.Append('caption=' + ACaption);
+    AddEntitiesParam(vParams, 'caption_entities', AEntities);
 
     Result := PostMethod('editMessageCaption', vParams, AReplyMarkup);
   finally
@@ -396,8 +413,8 @@ begin
 end;
 
 procedure TTelegramBot.EditMessageMedia(const AMessage: TTelegramMessage; const AMedia: string;
-  const ACaption: string = ''; const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil;
-  const AOnSent: TProc<string> = nil);
+  const ACaption: string; const AReplyMarkup: TTelegramInlineKeyboardMarkup;
+  const AOnSent: TProc<string>; const AEntities: TTelegramMessageEntities);
 var
   vTargetUrl, vChatId, vReplyMarkupText, vMediaText, vFilePath: string;
   vMessageId: Integer;
@@ -420,6 +437,8 @@ begin
     vMediaJSON.StoreString('type', 'photo');
     if ACaption <> '' then
       vMediaJSON.StoreString('caption', ACaption);
+    if Length(AEntities) > 0 then
+      vMediaJSON.AddPair('caption_entities', TelegramMessageEntitiesToJSON(AEntities));
     if vIsFile then
       vMediaJSON.StoreString('media', 'attach://photo')
     else
@@ -453,7 +472,8 @@ begin
 end;
 
 procedure TTelegramBot.EditMessageMedia(const AMessage: TTelegramMessage; const AStream: TStream;
-  const AFileName: string; const ACaption: string = ''; const AReplyMarkup: TTelegramInlineKeyboardMarkup = nil);
+  const AFileName: string; const ACaption: string; const AReplyMarkup: TTelegramInlineKeyboardMarkup;
+  const AEntities: TTelegramMessageEntities);
 var
   vTargetUrl, vChatId, vReplyMarkupText, vMediaText, vFileName: string;
   vMessageId: Integer;
@@ -480,6 +500,8 @@ begin
       vMediaJSON.StoreString('type', 'photo');
       if ACaption <> '' then
         vMediaJSON.StoreString('caption', ACaption);
+      if Length(AEntities) > 0 then
+        vMediaJSON.AddPair('caption_entities', TelegramMessageEntitiesToJSON(AEntities));
       vMediaJSON.StoreString('media', 'attach://photo');
       vMediaText := vMediaJSON.ToJSON;
     finally
@@ -529,7 +551,7 @@ begin
 end;
 
 procedure TTelegramBot.SendDocument(const AChatId, ADocumentId, AText: string;
-  const AReplyMarkup: TTelegramKeyboardMarkup);
+  const AReplyMarkup: TTelegramKeyboardMarkup; const AEntities: TTelegramMessageEntities);
 var
   vParams: TStringList;
 begin
@@ -539,6 +561,7 @@ begin
     vParams.Append('document=' + ADocumentId);
     if Length(AText) > 0 then
       vParams.Append('caption=' + AText);
+    AddEntitiesParam(vParams, 'caption_entities', AEntities);
     PostMethodAsync('sendDocument', vParams, tqkSend, AReplyMarkup);
   finally
     FreeAndNil(vParams);
@@ -690,7 +713,7 @@ begin
 end;
 
 function TTelegramBot.SendMessage(const AChatId, AText: string; const AReplyMarkup: TTelegramKeyboardMarkup;
-  const AOnSent: TProc<string>; const AKind: TTelegramQueueKind): string;
+  const AOnSent: TProc<string>; const AKind: TTelegramQueueKind; const AEntities: TTelegramMessageEntities): string;
 var
   vParams: TStringList;
 begin
@@ -699,6 +722,7 @@ begin
   try
     vParams.Append('chat_id=' + AChatId);
     vParams.Append('text=' + AText);
+    AddEntitiesParam(vParams, 'entities', AEntities);
     PostMethodAsync('sendMessage', vParams, AKind, AReplyMarkup, AOnSent);
   finally
     FreeAndNil(vParams);
@@ -781,9 +805,10 @@ begin
 end;
 
 function TTelegramBot.SendPhoto(const AChatId, APhotoId, AText: string; const AReplyMarkup: TTelegramKeyboardMarkup;
-  const ASpoiler: Boolean; const AOnSent: TProc<string>; const AKind: TTelegramQueueKind): string;
+  const ASpoiler: Boolean; const AOnSent: TProc<string>; const AKind: TTelegramQueueKind;
+  const AEntities: TTelegramMessageEntities): string;
 var
-  vTargetUrl, vChatId, vPhotoId, vText, vReplyMarkupText: string;
+  vTargetUrl, vChatId, vPhotoId, vText, vReplyMarkupText, vEntitiesJSON: string;
   vSpoiler, vIsFile: Boolean;
   vKind: TTelegramQueueKind;
 begin
@@ -794,6 +819,7 @@ begin
   vChatId := AChatId;
   vPhotoId := APhotoId;
   vText := AText;
+  vEntitiesJSON := SerializeTelegramMessageEntities(AEntities);
   vSpoiler := ASpoiler;
   vIsFile := Pos('.', APhotoId) > 0;
   vReplyMarkupText := '';
@@ -813,6 +839,8 @@ begin
         vMPD.AddField('has_spoiler', BoolToStr(vSpoiler, True));
         if vText <> '' then
           vMPD.AddField('caption', vText);
+        if vEntitiesJSON <> '' then
+          vMPD.AddField('caption_entities', vEntitiesJSON);
         if vIsFile then
           vMPD.AddFile('photo', vPhotoId)
         else
@@ -829,9 +857,9 @@ end;
 
 function TTelegramBot.SendPhoto(const AChatId: string; const AStream: TStream; const AFileName, AText: string;
   const AReplyMarkup: TTelegramKeyboardMarkup; const ASpoiler: Boolean; const AOnSent: TProc<string>;
-  const AKind: TTelegramQueueKind): string;
+  const AKind: TTelegramQueueKind; const AEntities: TTelegramMessageEntities): string;
 var
-  vTargetUrl, vChatId, vFileName, vText, vReplyMarkupText: string;
+  vTargetUrl, vChatId, vFileName, vText, vReplyMarkupText, vEntitiesJSON: string;
   vSpoiler: Boolean;
   vOwnedStream: TStream;
   vKind: TTelegramQueueKind;
@@ -848,6 +876,7 @@ begin
     vChatId := AChatId;
     vFileName := AFileName;
     vText := AText;
+    vEntitiesJSON := SerializeTelegramMessageEntities(AEntities);
     vSpoiler := ASpoiler;
     vKind := AKind;
     vReplyMarkupText := '';
@@ -870,6 +899,8 @@ begin
         vMPD.AddField('has_spoiler', BoolToStr(vSpoiler, True));
         if vText <> '' then
           vMPD.AddField('caption', vText);
+        if vEntitiesJSON <> '' then
+          vMPD.AddField('caption_entities', vEntitiesJSON);
         if vReplyMarkupText <> '' then
           vMPD.AddField('reply_markup', vReplyMarkupText);
         Result := TTelegramSendQueue.HTTPClient(vKind).Post(vTargetUrl, vMPD).ContentAsString;

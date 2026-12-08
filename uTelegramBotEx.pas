@@ -23,6 +23,8 @@ type
   TFlowInput = record
     Kind: TFlowInputKind;
     Text: string;
+    RawText: string;
+    Entities: TTelegramMessageEntities;
     Photo: string;
     Document: string;
     Phone: string;
@@ -34,6 +36,9 @@ type
 
   TConstructSimpleMenuProcedure = reference to procedure (const ATelegramId: string; const AData: TCallbackData;
     out ACaption: string; out AKeyboard: TTelegramInlineKeyboardMarkup);
+  TConstructFormattedMenuProcedure = reference to procedure (const ATelegramId: string;
+    const AData: TCallbackData; out ACaption: string; out AKeyboard: TTelegramInlineKeyboardMarkup;
+    out AEntities: TTelegramMessageEntities);
   TConstructListMenuProcedure = reference to procedure (const ATelegramId: string; const AData: TCallbackData;
     const APage: Integer; out ACaption: string; out AKeyboard: TTelegramInlineKeyboardMarkup);
 
@@ -77,6 +82,8 @@ type
     procedure RegisterMenuButton<T: TCallbackData, constructor>(const AMenuName, ACaption: string; const AACL: TFunc<T, Boolean>; const AConstructProcedure: TConstructSimpleMenuProcedure); overload;
     procedure SetMenuContent(const AMenuName, ACaption: string; const AButtons: TButtons; const ABackButton: string = ''); overload;
     procedure SetMenuContent(const AMenuName: string; const AConstructProcedure: TConstructSimpleMenuProcedure; const AButtonCaption: string = ''); overload;
+    procedure SetFormattedMenuContent(const AMenuName: string;
+      const AConstructProcedure: TConstructFormattedMenuProcedure);
     procedure SetListMenuContent(const AMenuName: string; const AConstructProcedure: TConstructListMenuProcedure; const AButtonCaption: string = '');
     procedure RegisterListMenuButton<T: TCallbackData, constructor>(const AMenuName, ACaption: string; const AACL: TFunc<T, Boolean>; const AConstructProcedure: TConstructListMenuProcedure);
   public
@@ -264,6 +271,7 @@ type
     BackButton: string;
     Buttons: TObjectList<TList<TSimpleButton>>;
     ConstructProcedure: TConstructSimpleMenuProcedure;
+    FormattedConstructProcedure: TConstructFormattedMenuProcedure;
     ListConstructProcedure: TConstructListMenuProcedure;
 
     constructor Create(const AId: Integer; const ACaption, ABackButton: string); overload;
@@ -363,6 +371,8 @@ type
     procedure RegisterMenuButton<T: TCallbackData, constructor>(const AMenuName, ACaption: string; const AACL: TFunc<T, Boolean>; const AConstructProcedure: TConstructSimpleMenuProcedure); overload;
     procedure SetMenuContent(const AMenuName, ACaption: string; const AButtons: TButtons; const ABackButton: string = ''); overload;
     procedure SetMenuContent(const AMenuName: string; const AConstructProcedure: TConstructSimpleMenuProcedure; const AButtonCaption: string = ''); overload;
+    procedure SetFormattedMenuContent(const AMenuName: string;
+      const AConstructProcedure: TConstructFormattedMenuProcedure);
     procedure SetListMenuContent(const AMenuName: string; const AConstructProcedure: TConstructListMenuProcedure; const AButtonCaption: string = '');
     procedure RegisterListMenuButton<T: TCallbackData, constructor>(const AMenuName, ACaption: string; const AACL: TFunc<T, Boolean>; const AConstructProcedure: TConstructListMenuProcedure);
     function PageBounds(const ACount, APage, APageSize: Integer; out AActualPage, AFirst, ALast: Integer): Integer;
@@ -385,7 +395,8 @@ type
     function AppendMenuKeyboard(const AKeyboard: TTelegramInlineKeyboardMarkup; const AButton, ATelegramId: string; const AData: TCallbackData; const ACaption: string = ''; const ARow: Integer = -1; const AStyle: TTelegramButtonStyle = tbsNone): Boolean; overload;
     function AppendMenuKeyboard(const AKeyboard: TTelegramInlineKeyboardMarkup; const AButton, ATelegramId, AData: string; const ACaption: string = ''; const ARow: Integer = -1; const AStyle: TTelegramButtonStyle = tbsNone): Boolean; overload;
     //todo: add captions
-    procedure SendConfirmation(const AMessage: TTelegramMessage; const ATelegramId, AText, AAction: string; const AOwnedData: TCallbackData; const APhoto: string = ''; const ADocument: string = ''); overload;
+    procedure SendConfirmation(const AMessage: TTelegramMessage; const ATelegramId, AText, AAction: string; const AOwnedData: TCallbackData; const APhoto: string = ''; const ADocument: string = '';
+      const AEntities: TTelegramMessageEntities = nil); overload;
     procedure SendConfirmationResulted(const AMessage: TTelegramMessage; const ATelegramId, AText, AAction: string;
       const AOwnedData: TCallbackData; const AOnSent: TProc<TTelegramMessage>);
 
@@ -410,7 +421,7 @@ const
 implementation
 
 uses
-  Math, DateUtils, StrUtils, Generics.Defaults, Windows;
+  Math, DateUtils, StrUtils, Generics.Defaults, Windows, uTelegramSendQueue;
 
 const
   cButtonIdsFileName = 'telegram_button_ids.txt';
@@ -610,6 +621,8 @@ function ReadFlowInput(const AMessage: TTelegramMessage): TFlowInput;
 begin
   Result.Kind := fikOther;
   Result.Text := '';
+  Result.RawText := '';
+  Result.Entities := nil;
   Result.Photo := '';
   Result.Document := '';
   Result.Phone := '';
@@ -618,7 +631,9 @@ begin
   if not Assigned(AMessage) then
     Exit;
   Result.MessageId := AMessage.MessageId;
-  Result.Text := Trim(AMessage.Text);
+  Result.RawText := AMessage.Text;
+  Result.Text := Trim(Result.RawText);
+  Result.Entities := AMessage.Entities;
   Result.Photo := AMessage.Photo;
   Result.Document := AMessage.Document;
   if Assigned(AMessage.Contact) then
@@ -1971,6 +1986,17 @@ begin
     RegisterButton(AMenuName, AButtonCaption);
 end;
 
+procedure TTelegramBotEx.SetFormattedMenuContent(const AMenuName: string;
+  const AConstructProcedure: TConstructFormattedMenuProcedure);
+var
+  vMenu: TSimpleMenu;
+begin
+  Assert(Assigned(AConstructProcedure), 'Функция создания должна быть!');
+  vMenu := TSimpleMenu.Create(FSimpleMenus.Count, TConstructSimpleMenuProcedure(nil));
+  vMenu.FormattedConstructProcedure := AConstructProcedure;
+  FSimpleMenus.Add(AMenuName, vMenu);
+end;
+
 procedure TTelegramBotEx.SetMenuContent(const AMenuName: string;
   const ACaption: string; const AButtons: TButtons;
   const ABackButton: string);
@@ -2081,7 +2107,8 @@ begin
   end;
 end;
 
-procedure TTelegramBotEx.SendConfirmation(const AMessage: TTelegramMessage; const ATelegramId, AText, AAction: string; const AOwnedData: TCallbackData; const APhoto: string = ''; const ADocument: string = '');
+procedure TTelegramBotEx.SendConfirmation(const AMessage: TTelegramMessage; const ATelegramId, AText, AAction: string; const AOwnedData: TCallbackData; const APhoto, ADocument: string;
+  const AEntities: TTelegramMessageEntities);
 var
   vActionId: Integer;
   vKeyboard: TTelegramInlineKeyboardMarkup;
@@ -2103,11 +2130,11 @@ begin
   AppendKeyboard(vKeyboard, 'confirm', IntToStr(vActionId) + ' ' + vDataStr);
   AppendKeyboard(vKeyboard, 'reject', IntToStr(vActionId) + ' ' + vDataStr);
   if APhoto <> '' then
-    SendPhoto(ATelegramId, APhoto, AText, vKeyboard)
+    SendPhoto(ATelegramId, APhoto, AText, vKeyboard, False, nil, tqkSend, AEntities)
   else if ADocument <> '' then
-    SendDocument(ATelegramId, ADocument, AText, vKeyboard)
+    SendDocument(ATelegramId, ADocument, AText, vKeyboard, AEntities)
   else
-    SendMessage(ATelegramId, AText, vKeyboard);
+    SendMessage(ATelegramId, AText, vKeyboard, nil, tqkSend, AEntities);
   FreeAndNil(vKeyboard);
 end;
 
@@ -2168,6 +2195,7 @@ var
   vOwnData: Boolean;
   vPhotoStream, vSendStream: TStream;
   vHasPhoto: Boolean;
+  vEntities: TTelegramMessageEntities;
 begin
   vPhotoStream := APhotoStream;
   vOwnData := False;
@@ -2189,6 +2217,8 @@ begin
     vKeyboard := TTelegramInlineKeyboardMarkup.Create;
     if Assigned(vMenu.ListConstructProcedure) then
       vMenu.ListConstructProcedure(vRecipient, vData, APage, vCaption, vKeyboard)
+    else if Assigned(vMenu.FormattedConstructProcedure) then
+      vMenu.FormattedConstructProcedure(vRecipient, vData, vCaption, vKeyboard, vEntities)
     else if Assigned(vMenu.ConstructProcedure) then
       vMenu.ConstructProcedure(vRecipient, vData, vCaption, vKeyboard)
     else
@@ -2213,29 +2243,29 @@ begin
       if not vHasPhoto then
       begin
         DeleteMessage(AMessage);
-        SendMessage(vRecipient, vCaption, vKeyboard);
+        SendMessage(vRecipient, vCaption, vKeyboard, nil, tqkSend, vEntities);
       end
       else if Assigned(vPhotoStream) then
       begin
         vSendStream := vPhotoStream;
         vPhotoStream := nil;
-        EditMessageMedia(AMessage, vSendStream, cMenuPhotoFileName, vCaption, vKeyboard);
+        EditMessageMedia(AMessage, vSendStream, cMenuPhotoFileName, vCaption, vKeyboard, vEntities);
       end
       else
-        EditMessageMedia(AMessage, APhoto, vCaption, vKeyboard);
+        EditMessageMedia(AMessage, APhoto, vCaption, vKeyboard, nil, vEntities);
     end
     else if Assigned(AMessage) then
-      EditMessageText(AMessage, vCaption, vKeyboard)
+      EditMessageText(AMessage, vCaption, vKeyboard, nil, vEntities)
     else if not vHasPhoto then
-      SendMessage(vRecipient, vCaption, vKeyboard)
+      SendMessage(vRecipient, vCaption, vKeyboard, nil, tqkSend, vEntities)
     else if Assigned(vPhotoStream) then
     begin
       vSendStream := vPhotoStream;
       vPhotoStream := nil;
-      SendPhoto(vRecipient, vSendStream, cMenuPhotoFileName, vCaption, vKeyboard);
+      SendPhoto(vRecipient, vSendStream, cMenuPhotoFileName, vCaption, vKeyboard, False, nil, tqkSend, vEntities);
     end
     else
-      SendPhoto(vRecipient, APhoto, vCaption, vKeyboard);
+      SendPhoto(vRecipient, APhoto, vCaption, vKeyboard, False, nil, tqkSend, vEntities);
   finally
     if vOwnData then
       FreeAndNil(vData);
@@ -2369,6 +2399,12 @@ end;
 procedure TTelegramModule.SetMenuContent(const AMenuName, ACaption: string; const AButtons: TButtons; const ABackButton: string = '');
 begin
   FBot.SetMenuContent(AMenuName, ACaption, AButtons, ABackButton);
+end;
+
+procedure TTelegramModule.SetFormattedMenuContent(const AMenuName: string;
+  const AConstructProcedure: TConstructFormattedMenuProcedure);
+begin
+  Bot.SetFormattedMenuContent(AMenuName, AConstructProcedure);
 end;
 
 procedure TTelegramModule.SetListMenuContent(const AMenuName: string; const AConstructProcedure: TConstructListMenuProcedure; const AButtonCaption: string = '');
