@@ -19,6 +19,7 @@ type
     FLastUpdate: UInt64;
 
     FHTTPClient: THTTPClient;
+    FPollingHTTPClient: THTTPClient;
     FBotUrl: string;
     FLog: TFileStream;
 
@@ -29,7 +30,7 @@ type
     function GetUpdate: TJSONObject;
     function GetUpdateType(const AUpdate: TJSONObject): TTelegramUpdateType;
     function PostMethod(const AMethodName: String; const AParams: TStringList;
-      const AReplyMarkup: TTelegramKeyboardMarkup = nil): string;
+      const AReplyMarkup: TTelegramKeyboardMarkup = nil; AHTTPClient: THTTPClient = nil): string;
     procedure PostMethodAsync(const AMethodName: String; const AParams: TStringList; const AKind: TTelegramQueueKind;
       const AReplyMarkup: TTelegramKeyboardMarkup = nil; const AOnSent: TProc<string> = nil);
 
@@ -38,6 +39,8 @@ type
   protected
     FStartTime: Int64; // unix
     function GetMe: string;
+    function RequestUpdates(const AParams: TStringList): string; virtual;
+    procedure DoOnPollResult(ASucceeded: Boolean); virtual;
     procedure DoBeforeDispatchUpdate; virtual;
     function DoOnMessage(const AMessage: TTelegramMessage): Boolean; virtual;
     function DoOnCallbackQuery(const ACallbackQuery: TTelegramCallbackQuery): Boolean; virtual;
@@ -126,6 +129,15 @@ uses
 
 const
   cTelegramBotUrl = 'https://api.telegram.org/bot';
+  cPollingHTTPTimeout = 10000;
+
+function CreateTelegramHTTPClient: THTTPClient;
+begin
+  Result := THTTPClient.Create;
+  Result.SecureProtocols := [THTTPSecureProtocol.TLS1, THTTPSecureProtocol.TLS11,
+    THTTPSecureProtocol.TLS12, THTTPSecureProtocol.TLS13];
+  Result.HandleRedirects := True;
+end;
 
   { TTelegramBot }
 
@@ -254,10 +266,11 @@ begin
   FLastUpdate := 0;
   FStartTime := DateTimeToUnix(Now, False);
 
-  FHTTPClient := THTTPClient.Create;
-  FHTTPClient.SecureProtocols := [THTTPSecureProtocol.TLS1, THTTPSecureProtocol.TLS11, THTTPSecureProtocol.TLS12,
-    THTTPSecureProtocol.TLS13];
-  FHTTPClient.HandleRedirects := True;
+  FHTTPClient := CreateTelegramHTTPClient;
+  FPollingHTTPClient := CreateTelegramHTTPClient;
+  FPollingHTTPClient.ConnectionTimeout := cPollingHTTPTimeout;
+  FPollingHTTPClient.SendTimeout := cPollingHTTPTimeout;
+  FPollingHTTPClient.ResponseTimeout := cPollingHTTPTimeout;
 
 //  try
 //    vLogName := GetMe;
@@ -306,6 +319,7 @@ end;
 
 destructor TTelegramBot.Destroy;
 begin
+  FreeAndNil(FPollingHTTPClient);
   FreeAndNil(FHTTPClient);
   FreeAndNil(FLog);
 
@@ -998,7 +1012,7 @@ begin
 end;
 
 function TTelegramBot.PostMethod(const AMethodName: String; const AParams: TStringList;
-  const AReplyMarkup: TTelegramKeyboardMarkup): string;
+  const AReplyMarkup: TTelegramKeyboardMarkup; AHTTPClient: THTTPClient): string;
 var
   vTargetUrl: string;
   vMPD: TMultipartFormData;
@@ -1007,9 +1021,11 @@ begin
   Result := '';
   if not IsSendAllowed(AParams.Values['chat_id']) then
     Exit;
+  if not Assigned(AHTTPClient) then
+    AHTTPClient := FHTTPClient;
   vTargetUrl := FBotUrl + '/' + AMethodName;
   if (AParams.Count = 0) and not Assigned(AReplyMarkup) then
-    Exit(FHTTPClient.Get(TNetEncoding.Url.Encode(vTargetUrl, [], [TURLEncoding.TEncodeOption.SpacesAsPlus]))
+    Exit(AHTTPClient.Get(TNetEncoding.Url.Encode(vTargetUrl, [], [TURLEncoding.TEncodeOption.SpacesAsPlus]))
       .ContentAsString);
   vMPD := TMultipartFormData.Create;
   try
@@ -1017,7 +1033,7 @@ begin
       vMPD.AddField(AParams.Names[I], AParams.Values[AParams.Names[I]]);
     if Assigned(AReplyMarkup) then
       vMPD.AddField('reply_markup', AReplyMarkup.ToString);
-    Result := FHTTPClient.Post(TNetEncoding.Url.Encode(vTargetUrl, [], [TURLEncoding.TEncodeOption.SpacesAsPlus]), vMPD)
+    Result := AHTTPClient.Post(TNetEncoding.Url.Encode(vTargetUrl, [], [TURLEncoding.TEncodeOption.SpacesAsPlus]), vMPD)
       .ContentAsString;
   finally
     FreeAndNil(vMPD);
@@ -1062,40 +1078,37 @@ begin
     AOnSent, AKind);
 end;
 
+function TTelegramBot.RequestUpdates(const AParams: TStringList): string;
+begin
+  Result := PostMethod('getUpdates', AParams, nil, FPollingHTTPClient);
+end;
+
 function TTelegramBot.GetUpdate: TJSONObject;
 var
   vParams: TStringList;
-  vAnswer: TJSONObject;
-  vUpdate: TJSONObject;
-  vArray: TJSONArray;
-{$IFDEF DEBUG}
-//  vRes: string;
-{$ENDIF}
+  vAnswer, vUpdates: TJSONValue;
 begin
   Result := nil;
+  vAnswer := nil;
+  vUpdates := nil;
   vParams := TStringList.Create;
-  vParams.Add('offset=' + IntToStr(FLastUpdate));
-  vParams.Add('limit=1');
-  vParams.Add('timeout=1');
-  vAnswer := TJSONObject.LoadFromText(PostMethod('getUpdates', vParams));
   try
-    if Assigned(vAnswer) then
-    begin
-      vArray := vAnswer.ExtractArray('result');
-      if Assigned(vArray) and (vArray.Count > 0) then
-      begin
-        vUpdate := TJSONObject(vArray.Items[0]);
-        if Assigned(vUpdate) then
-        begin
-          Result := TJSONObject(vUpdate.Clone);
-{$IFDEF DEBUG}
-//          vRes := Result.ToString;
-//          FLog.Write(vRes[1], Length(vRes)*2);
-{$ENDIF}
-          FLastUpdate := Result.ExtractInteger('update_id') + 1;
-        end;
-      end;
+    vParams.Add('offset=' + IntToStr(FLastUpdate));
+    vParams.Add('limit=1');
+    vParams.Add('timeout=1');
+    try
+      vAnswer := TJSONObject.ParseJSONValue(RequestUpdates(vParams));
+      if (vAnswer is TJSONObject) and (TJSONObject(vAnswer).GetValue('ok') is TJSONTrue) then
+        vUpdates := TJSONObject(vAnswer).GetValue('result');
+    finally
+      DoOnPollResult(vUpdates is TJSONArray);
     end;
+    if not (vUpdates is TJSONArray) or (TJSONArray(vUpdates).Count = 0) then
+      Exit;
+    if not (TJSONArray(vUpdates).Items[0] is TJSONObject) then
+      Exit;
+    Result := TJSONObject(TJSONArray(vUpdates).Items[0].Clone);
+    FLastUpdate := Result.ExtractInteger('update_id') + 1;
   finally
     FreeAndNil(vParams);
     FreeAndNil(vAnswer);
@@ -1120,6 +1133,10 @@ begin
 end;
 
 procedure TTelegramBot.DoBeforeDispatchUpdate;
+begin
+end;
+
+procedure TTelegramBot.DoOnPollResult(ASucceeded: Boolean);
 begin
 end;
 
