@@ -302,6 +302,7 @@ type
     function HandleRegisteredMessages(const AMessage: TTelegramMessage): Boolean;
     function DispatchCommandMessage(const AMessage: TTelegramMessage): Boolean;
     function TryResumeFlowWithCallback(const ACallback: TTelegramCallbackQuery): Boolean;
+    function IsTypedActionAllowed(const ACallback: TTelegramCallbackQuery): Boolean;
     procedure SilentTerminateFlow(const AChatId: string; const AState: TFlowState);
     function NextSendToken: Int64;
     procedure QueueSendResult(const AChatId: string; const AToken: Int64; const AMessage: TTelegramMessage);
@@ -1506,10 +1507,37 @@ begin
     end;
 end;
 
+function TTelegramBotEx.IsTypedActionAllowed(const ACallback: TTelegramCallbackQuery): Boolean;
+var
+  vData, vTypedData: TCallbackData;
+  vButton: TSimpleButton;
+  vHandler: TTypedButtonHandler;
+begin
+  Result := True;
+  vData := TCallbackData.Create(ACallback.Data);
+  try
+    if not FSimpleButtons.TryGetValue(vData.GetInteger(0, -1), vButton) or
+      not FTypedHandlers.TryGetValue(vButton.Name, vHandler) or not vHandler.HasHandler then
+      Exit;
+    vTypedData := vHandler.CreateData;
+    try
+      vTypedData.LoadData(ACallback.Data);
+      vTypedData.ParseForACL(ACallback.From.Id);
+      Result := vHandler.CheckACL(vTypedData);
+    finally
+      vTypedData.Free;
+    end;
+  finally
+    vData.Free;
+  end;
+end;
+
 function TTelegramBotEx.DoOnCallbackQuery(const ACallbackQuery: TTelegramCallbackQuery): Boolean;
 var
   vDoOnCallbackQuery: TOnTelegramCallbackQuery;
 begin
+  if not IsTypedActionAllowed(ACallbackQuery) then
+    Exit(True);
   Result := False;
   for vDoOnCallbackQuery in FOnCallbackQueryProcedures do
     if vDoOnCallbackQuery(ACallbackQuery) then
